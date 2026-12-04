@@ -285,6 +285,7 @@ const S={
 
 
 /* ---------- 동기화 (Supabase, 가족 암호로 종단 암호화) ---------- */
+const APP_VER='2026-12-04 · 6';
 const SYNC_URL='/*SYNC_URL*/',SYNC_KEY='/*SYNC_KEY*/';
 const supaReady=()=>SYNC_URL.startsWith('https://')&&SYNC_KEY.length>20;
 const gasUrl=()=>ls.get('gieok.sync.url')||'';
@@ -477,6 +478,7 @@ function renderSettings(){
   <li><h3>첨부파일을 폴더째 내보내기</h3><p>모든 첨부파일을 '기억_첨부파일' 폴더(연도별, 날짜_제목_파일명)로 묶은 zip 파일 하나로 내 파일에 저장해요.</p>
     <button class="btn" data-act="zip">첨부파일 내보내기</button></li>
   <li><h3>저장 공간</h3><p id="usage">확인 중…</p></li>
+  <li><h3>앱 버전</h3><p>지금 버전: ${APP_VER}. 새로 고친 내용이 안 보이면 눌러 주세요. 기록은 그대로 있어요.</p><button class="btn" data-act="update">새 버전 받기</button></li>
   </ul></div></section>
   <section class="blk"><h2>내 정보는 어디에 있나요</h2><div class="card priv">
   <p>기록과 파일은 <b>이 휴대폰 안에만</b> 저장돼요. 어떤 서버로도 보내지 않고, 이 앱은 인터넷으로 아무것도 주고받지 않아요.</p>
@@ -702,7 +704,8 @@ const acts={
   savefile:async id=>{const f=await S.get('files',id);const r=R.find(x=>x.fileIds.includes(id));download(f.blob,safeName(r?`${r.date}_${r.title}_${f.name}`:f.name));toast('다운로드 폴더에 저장했어요')},
   pinset:async()=>{if(await lockScreen('set1')){toast('잠금 번호를 정했어요');render()}},
   pinoff:async()=>{if(await confirmDlg('잠금을 끌까요?','앱을 열 때 번호를 묻지 않게 돼요.','끄기')){ls.del('gieok.pin');render();toast('잠금을 껐어요')}},
-  install:()=>installApp(),syncon:()=>syncSetup(),syncoff:()=>syncOff(),syncnow:()=>syncNow(true),
+  install:()=>installApp(),
+  update:async()=>{toast('새 버전 받는 중…');try{const rs=await navigator.serviceWorker?.getRegistrations?.()||[];for(const r of rs)await r.unregister();for(const k of await caches.keys())await caches.delete(k)}catch(e){}location.reload()},syncon:()=>syncSetup(),syncoff:()=>syncOff(),syncnow:()=>syncNow(true),
   pdf:async()=>{const r=await dlg({title:'PDF로 저장',body:`<p>늘 기억할 것, 할 일, 해와 달에 적은 일, 한 일을 차례로 담아요.</p><label style="display:flex;gap:10px;align-items:center;min-height:44px"><input type="checkbox" id="pimg" style="width:22px;height:22px"> 첨부한 사진도 넣기</label><p class="mut">다음에 뜨는 인쇄 화면 맨 위에서 프린터를 <b>PDF로 저장</b>으로 고르고, 동그란 <b>PDF</b> 다운로드 버튼을 누르세요.</p>`,buttons:[{t:'취소',v:null},{t:'만들기',v:'ok',cls:'primary'}]});
     if(r.v!=='ok')return;const withImg=r.el.querySelector('#pimg').checked;toast('문서 만드는 중…');await makePrint(withImg);const old=document.title;document.title=`기억_${todayS()}`;
     try{window.print()}catch(e){toast('이 화면에서는 인쇄를 열 수 없어요')}setTimeout(()=>{document.title=old},1500)},
@@ -734,7 +737,7 @@ document.addEventListener('change',async e=>{if(e.target.id!=='restoreIn')return
     await load();render();dlg({title:'되살렸어요',body:`<p>기록 ${m.records.length}개와 첨부파일 ${m.files.length}개를 가져왔어요.</p>`})}
   catch(err){dlg({title:'열지 못했어요',body:`<p>${esc(err.message)}</p>`})}});
 
-try{if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js')}catch(e){}
+try{if('serviceWorker' in navigator&&location.protocol==='https:'){const had=!!navigator.serviceWorker.controller;navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{r.update();document.addEventListener('visibilitychange',()=>{if(!document.hidden)r.update()})});let done=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had&&!done&&!stack.length&&!document.querySelector('.dlg')){done=true;location.reload()}})}}catch(e){}
 (async()=>{await openDB();try{navigator.storage?.persist?.()}catch(e){}await load();await syncLoad();
   if(ls.get('gieok.pin'))await lockScreen('unlock');render()})();
 }
