@@ -168,6 +168,7 @@ textarea.in{min-height:120px;resize:vertical;line-height:1.55}
 .priv{font-size:14.5px;padding:16px 18px}
 .priv p{margin:0 0 8px}
 .warn{margin:12px 18px 0;padding:12px 14px;border-radius:12px;background:light-dark(#fbe3dc,#3a221d);font-size:14px}
+.pw{position:relative}.pw .in{padding-right:76px}.pw .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);min-height:38px;min-width:60px;border:0;border-radius:9px;background:var(--soft);font-size:14px;font-weight:600}
 .dlg{position:fixed;inset:0;z-index:60;background:rgba(10,18,22,.5);display:flex;align-items:flex-end;justify-content:center;padding:12px}
 .dlg .box{background:var(--card);width:100%;max-width:460px;border-radius:20px;padding:20px 18px calc(16px + env(safe-area-inset-bottom));animation:up .2s ease-out;max-height:90vh;overflow-y:auto}
 .dlg h3{margin:0 0 8px;font-size:19px}
@@ -369,6 +370,8 @@ function dlg({title,body='',buttons=[{t:'확인',v:'ok',cls:'primary'}]}){return
   const done=v=>{const vals={};w.querySelectorAll('[name]').forEach(i=>vals[i.name]=i.type==='file'?i.files:i.value);w.remove();res({v,vals,el:w})};
   w.addEventListener('click',e=>{const b=e.target.closest('[data-i]');if(b)done(buttons[+b.dataset.i].v);else if(e.target===w)done(null);const o=e.target.closest('[data-v]');if(o)done(o.dataset.v)});
   w.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.tagName==='INPUT'){e.preventDefault();done(buttons[buttons.length-1].v)}});
+  w.querySelectorAll('input[type=password]').forEach(i=>{const box=document.createElement('div');box.className='pw';i.replaceWith(box);box.appendChild(i);box.style.marginBottom=i.style.marginBottom;i.style.marginBottom='0';
+    const b=document.createElement('button');b.type='button';b.className='eye';b.textContent='보기';b.setAttribute('aria-label','암호 보기');b.onclick=e=>{e.stopPropagation();const sh=i.type==='password';i.type=sh?'text':'password';b.textContent=sh?'숨기기':'보기';i.focus()};box.appendChild(b)});
   document.body.appendChild(w);const f=w.querySelector('input');if(f)setTimeout(()=>f.focus(),60);
 })}
 const confirmDlg=(title,body,okT='확인',danger)=>dlg({title,body:`<p>${body}</p>`,buttons:[{t:'취소',v:null},{t:okT,v:'ok',cls:danger?'primary':'dark'}]}).then(r=>r.v==='ok');
