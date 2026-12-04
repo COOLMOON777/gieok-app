@@ -63,6 +63,7 @@ button{cursor:pointer}
 .chips{display:flex;gap:8px;overflow-x:auto;padding:14px 18px 2px;scrollbar-width:none}
 .chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:8px 14px;font-size:14px;min-height:40px;display:inline-flex;align-items:center;gap:6px}
 .chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.cv-install{display:block;width:100%;margin-top:14px;border:0;border-radius:12px;min-height:48px;font-size:16px;font-weight:700;background:var(--accent);color:#fff}
 .cv-search{display:block;width:100%;margin-top:16px;text-align:left;border:0;border-radius:12px;padding:12px 14px;min-height:46px;font-size:15.5px;background:rgba(255,255,255,.12);color:rgba(244,238,229,.8)}
 .blk>h2.sh{font-size:17px;margin:22px 4px 10px;display:flex;align-items:baseline;justify-content:flex-start;gap:8px}.sh small{font-weight:400;color:var(--muted);font-size:13px}
 .sh.todo::before,.sh.done::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--accent);align-self:center}.sh.done::before{background:var(--muted)}
@@ -316,6 +317,7 @@ function renderHome(){
   const yearT=(P[String(y+(m>=11?1:0))]||'').trim();
   const soon=up.filter(r=>diffDays(r.date)<=30).length;
   return `<section class="cover"><p class="cv-date">${fmtDate(t)}</p><h1>기억</h1>
+  ${standalone()?'':'<button class="cv-install" data-act="install">휴대폰 홈 화면에 설치하기</button>'}
   <button class="cv-search" data-act="search">⌕ 모든 내용에서 찾기</button>
   <div class="cv-row"><div class="cv-stat"><b>${soon}</b>30일 안에 할 일</div><div class="cv-stat"><b>${R.length}</b>모든 기록</div></div></section>
   <section class="blk"><div class="card yb always"><h3>늘 기억할 것 <small class="saved" id="sv-always">저장됨</small></h3><textarea class="ta" data-plan="always" rows="2" placeholder="해와 달에 상관없이 늘 챙길 것. 예) 매년 7월·9월 재산세, 1월·7월 부가세 신고">${esc(P.always||'')}</textarea></div></section>
@@ -592,6 +594,19 @@ async function makePrint(withImg){
   <h2>한 일</h2>${doneH||'<p class="none">지난 기록 없음</p>'}`;
   await Promise.all([...el.querySelectorAll('img')].map(i=>i.complete?0:new Promise(r=>{i.onload=i.onerror=r})));
 }
+
+let deferredPrompt=null;addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e});
+addEventListener('appinstalled',()=>{deferredPrompt=null;toast('설치했어요. 홈 화면의 기억 아이콘으로 여세요');if(tab==='home')render()});
+const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+async function installApp(){
+  if(deferredPrompt){deferredPrompt.prompt();const c=await deferredPrompt.userChoice;deferredPrompt=null;if(c.outcome!=='accepted')toast('나중에 다시 눌러도 돼요');return}
+  const ua=navigator.userAgent,inApp=/KAKAOTALK|NAVER|Instagram|FBAN|FBAV|Line\//i.test(ua),sam=/SamsungBrowser/i.test(ua),ios=/iPhone|iPad/i.test(ua),url='https://coolmoon777.github.io/gieok-app/';
+  let body;
+  if(inApp&&!ios)body=`<p>지금은 카카오톡이나 네이버 앱 <b>안의 브라우저</b>로 열려 있어서 설치가 안 돼요.</p><p><a class="btn primary full" href="intent://coolmoon777.github.io/gieok-app/#Intent;scheme=https;package=com.android.chrome;end">크롬으로 열기</a></p><p class="mut">크롬에서 열린 뒤 이 버튼을 다시 눌러 주세요. 안 되면 오른쪽 아래(또는 위) ⋮ 메뉴의 '다른 브라우저로 열기'를 누르세요.</p>`;
+  else if(sam)body=`<p>삼성 인터넷에서는:</p><p>1. 아래쪽 <b>≡</b> 메뉴<br>2. <b>현재 페이지 추가</b> (또는 '페이지 추가')<br>3. <b>홈 화면</b></p>`;
+  else if(ios)body=`<p>아이폰 사파리에서는:</p><p>1. 아래 가운데 <b>공유 버튼</b>(네모에 위쪽 화살표)<br>2. <b>홈 화면에 추가</b><br>3. 오른쪽 위 <b>추가</b></p>`;
+  else body=`<p>크롬에서는:</p><p>1. 오른쪽 위 <b>⋮</b> 메뉴<br>2. 목록을 조금 내려서 <b>홈 화면에 추가</b> 또는 <b>앱 설치</b><br>3. <b>설치</b></p><p class="mut">메뉴에 안 보이면 한 번 새로고침한 뒤 몇 초 있다가 이 버튼을 다시 눌러 보세요.</p>`;
+  dlg({title:'홈 화면에 설치하기',body:body+`<p class="mut">앱 주소: ${url}</p>`,buttons:[{t:'닫기',v:null}]})}
 /* ---------- 버튼 동작 ---------- */
 const acts={
   open:id=>openDetail(id),back,
@@ -606,6 +621,7 @@ const acts={
   savefile:async id=>{const f=await S.get('files',id);const r=R.find(x=>x.fileIds.includes(id));download(f.blob,safeName(r?`${r.date}_${r.title}_${f.name}`:f.name));toast('다운로드 폴더에 저장했어요')},
   pinset:async()=>{if(await lockScreen('set1')){toast('잠금 번호를 정했어요');render()}},
   pinoff:async()=>{if(await confirmDlg('잠금을 끌까요?','앱을 열 때 번호를 묻지 않게 돼요.','끄기')){ls.del('gieok.pin');render();toast('잠금을 껐어요')}},
+  install:()=>installApp(),
   pdf:async()=>{const r=await dlg({title:'PDF로 저장',body:`<p>늘 기억할 것, 할 일, 해와 달에 적은 일, 한 일을 차례로 담아요.</p><label style="display:flex;gap:10px;align-items:center;min-height:44px"><input type="checkbox" id="pimg" style="width:22px;height:22px"> 첨부한 사진도 넣기</label><p class="mut">다음에 뜨는 인쇄 화면 맨 위에서 프린터를 <b>PDF로 저장</b>으로 고르고, 동그란 <b>PDF</b> 다운로드 버튼을 누르세요.</p>`,buttons:[{t:'취소',v:null},{t:'만들기',v:'ok',cls:'primary'}]});
     if(r.v!=='ok')return;const withImg=r.el.querySelector('#pimg').checked;toast('문서 만드는 중…');await makePrint(withImg);const old=document.title;document.title=`기억_${todayS()}`;
     try{window.print()}catch(e){toast('이 화면에서는 인쇄를 열 수 없어요')}setTimeout(()=>{document.title=old},1500)},
