@@ -282,6 +282,81 @@ const S={
   clear:n=>dbOK?rq(db.transaction(n,'readwrite').objectStore(n).clear()):Promise.resolve(mem[n].clear())
 };
 
+
+/* ---------- 동기화 (Supabase, 가족 암호로 종단 암호화) ---------- */
+const SYNC_URL='/*SYNC_URL*/',SYNC_KEY='/*SYNC_KEY*/';
+const supaReady=()=>SYNC_URL.startsWith('https://')&&SYNC_KEY.length>20;
+const gasUrl=()=>ls.get('gieok.sync.url')||'';
+const syncReady=()=>supaReady()||!!gasUrl();
+const SY={on:false,key:null,space:null,auth:null,busy:false,last:ls.get('gieok.sync.last')||'',err:''};
+let applying=false;const dirtyKey='gieok.sync.dirty';
+const getDirty=()=>{try{return JSON.parse(ls.get(dirtyKey)||'{}')}catch(e){return{}}};
+const setDirty=d=>ls.set(dirtyKey,JSON.stringify(d));
+const kOf=(n,id)=>({records:'r:',plans:'p:',files:'f:'}[n])+id;
+function markDirty(n,id){if(applying)return;const d=getDirty();d[kOf(n,id)]=Date.now();setDirty(d);schedulePush()}
+{const put0=S.put,del0=S.del,clear0=S.clear;
+ S.put=(n,v)=>{if(!applying&&n!=='files')v.updated=Date.now();return put0(n,v).then(r=>{markDirty(n,v.id);return r})};
+ S.del=(n,id)=>del0(n,id).then(r=>{markDirty(n,id);return r});
+ S.clear=async n=>{const all=await S.all(n);await clear0(n);all.forEach(v=>markDirty(n,v.id))};}
+const u8b64=u=>{let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s)};
+const b64u8=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function syncKeys(pass){const base=await crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveBits','deriveKey']);
+  const acc=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode('gieok-space-v1'),iterations:200000,hash:'SHA-256'},base,256));
+  const aes=await crypto.subtle.deriveKey({name:'PBKDF2',salt:enc.encode('gieok-enc-v1'),iterations:200000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},true,['encrypt','decrypt']);
+  const auth=u8b64(acc),space=[...new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(auth)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+  return {auth,space,raw:u8b64(new Uint8Array(await crypto.subtle.exportKey('raw',aes))),aes}}
+async function encU8(u){const iv=crypto.getRandomValues(new Uint8Array(12));const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},SY.key,u));const o=new Uint8Array(12+ct.length);o.set(iv);o.set(ct,12);return u8b64(o)}
+async function decU8(s){const u=b64u8(s);return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:u.slice(0,12)},SY.key,u.slice(12)))}
+const encJ=o=>encU8(enc.encode(JSON.stringify(o)));const decJ=async s=>JSON.parse(new TextDecoder().decode(await decU8(s)));
+async function api(path,opt={}){const r=await fetch(SYNC_URL+'/rest/v1/'+path,{...opt,headers:{apikey:SYNC_KEY,Authorization:'Bearer '+SYNC_KEY,'x-space-key':SY.auth,'Content-Type':'application/json',...(opt.headers||{})}});
+  if(!r.ok)throw new Error('서버 '+r.status+' '+(await r.text()).slice(0,120));return r.status===204||r.headers.get('content-length')==='0'?null:r.json().catch(()=>null)}
+async function gas(body){const r=await fetch(gasUrl(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({app:'gieok',auth:SY.auth,...body})});
+  if(!r.ok)throw new Error('서버 '+r.status);const j=await r.json();if(!j.ok)throw new Error(j.error||'서버 오류');return j}
+const UPS={method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'}};
+const BK={
+  putItems:rows=>gasUrl()&&!supaReady()?gas({action:'put',rows}):api('gieok_items?on_conflict=space,key',{...UPS,body:JSON.stringify(rows.map(r=>({space:SY.space,...r})))}),
+  putBlob:(key,idx,data)=>gasUrl()&&!supaReady()?gas({action:'putBlob',key,idx,data}):api('gieok_blobs?on_conflict=space,key,idx',{...UPS,body:JSON.stringify([{space:SY.space,key,idx,data}])}),
+  list:async(seq,limit)=>gasUrl()&&!supaReady()?(await gas({action:'list',since:seq,limit})).rows:api(`gieok_items?select=key,updated,deleted,data,seq&space=eq.${SY.space}&seq=gt.${seq}&order=seq.asc&limit=${limit}`),
+  blobs:async key=>gasUrl()&&!supaReady()?(await gas({action:'getBlobs',key})).rows:api(`gieok_blobs?select=idx,data&space=eq.${SY.space}&key=eq.${encodeURIComponent(key)}&order=idx.asc`)
+};
+async function syncLoad(){const j=ls.get('gieok.sync');if(!j||!syncReady())return;try{const o=JSON.parse(j);const aes=await crypto.subtle.importKey('raw',b64u8(o.raw),'AES-GCM',false,['encrypt','decrypt']);Object.assign(SY,{on:true,key:aes,space:o.space,auth:o.auth})}catch(e){}}
+const CH=700000;
+async function pushOne(k){const [t,id]=[k.slice(0,1),k.slice(2)],n={r:'records',p:'plans',f:'files'}[t];const v=await S.get(n,id);
+  if(!v){await BK.putItems([{key:k,updated:Date.now(),deleted:true,data:null}]);return}
+  let body;if(n==='files'){const u=new Uint8Array(await v.blob.arrayBuffer());const parts=Math.max(1,Math.ceil(u.length/CH));
+    for(let i=0;i<parts;i++){await BK.putBlob(k,i,await encU8(u.subarray(i*CH,(i+1)*CH)))}
+    const {blob,...meta}=v;body={...meta,parts}}else body=v;
+  await BK.putItems([{key:k,updated:v.updated||v.added||Date.now(),deleted:false,data:await encJ(body)}])}
+async function pull(){let seq=+(ls.get('gieok.sync.seq')||0),changed=false;const dirty=getDirty();
+  for(;;){const rows=await BK.list(seq,200);if(!rows||!rows.length)break;
+    for(const row of rows){seq=Math.max(seq,row.seq);if(dirty[row.key])continue;const t=row.key.slice(0,1),id=row.key.slice(2),n={r:'records',p:'plans',f:'files'}[t];if(!n)continue;
+      const cur=await S.get(n,id);applying=true;
+      try{if(row.deleted){if(cur){await S.del(n,id);changed=true}}
+        else if(!cur||(cur.updated||cur.added||0)<row.updated||n==='files'&&!cur){const v=await decJ(row.data);
+          if(n==='files'){if(cur)continue;const ch=await BK.blobs(row.key);const bufs=[];for(const c of ch)bufs.push(await decU8(c.data));const {parts,...meta}=v;await S.put('files',{...meta,blob:new Blob(bufs,{type:v.type})})}
+          else await S.put(n,v);changed=true}}
+      finally{applying=false}}
+    ls.set('gieok.sync.seq',String(seq));if(rows.length<200)break}
+  return changed}
+let pushT=null;function schedulePush(){if(!SY.on)return;clearTimeout(pushT);pushT=setTimeout(()=>syncNow(),2500)}
+async function syncNow(manual){if(!SY.on||SY.busy)return;if(!navigator.onLine){SY.err='인터넷 연결 없음';showSync();return}SY.busy=true;showSync();
+  try{const d=getDirty();for(const k of Object.keys(d)){await pushOne(k);const dd=getDirty();if(dd[k]===d[k]){delete dd[k];setDirty(dd)}}
+    const ch=await pull();SY.err='';{const d=new Date();SY.last=`${d.getMonth()+1}월 ${d.getDate()}일 ${pad(d.getHours())}:${pad(d.getMinutes())}`}ls.set('gieok.sync.last',SY.last);
+    if(ch){await load();if(!stack.length&&!(document.activeElement&&document.activeElement.dataset&&document.activeElement.dataset.plan))render()}
+    if(manual)toast('맞췄어요')}
+  catch(e){SY.err=String(e.message||e).slice(0,140);if(manual)toast('동기화하지 못했어요. 나중에 다시 시도해요')}
+  finally{SY.busy=false;showSync()}}
+function showSync(){const e=document.getElementById('syncst');if(e)e.textContent=syncText()}
+const syncText=()=>!SY.on?'꺼짐':SY.busy?'맞추는 중…':SY.err?'잠시 안 됨: '+SY.err:SY.last?'켜짐 · 마지막 '+SY.last:'켜짐';
+async function syncSetup(){
+  const r=await dlg({title:'동기화 켜기',body:`<p>남편 폰, PC 등 같은 <b>가족 암호</b>를 넣은 기기끼리 기록이 맞춰져요.</p><p class="mut">가족 암호는 기록을 잠그는 열쇠예요. 서버에도 저장되지 않아 잊으면 찾을 수 없어요. 10자 이상, 남이 짐작 못하게 정해 주세요. 모든 기기에 똑같이 넣어야 해요.</p>${supaReady()?'':`<input class="in" name="u" type="url" placeholder="서버 주소 (https://script.google.com/...)" value="${esc(gasUrl())}" style="margin-bottom:8px">`}<input class="in" name="a" type="password" placeholder="가족 암호 (10자 이상)" style="margin-bottom:8px"><input class="in" name="b" type="password" placeholder="한 번 더">`,buttons:[{t:'취소',v:null},{t:'켜기',v:'ok',cls:'primary'}]});
+  if(r.v!=='ok')return;if(!supaReady()){const u=(r.vals.u||'').trim();if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(u))return toast('서버 주소를 확인해 주세요');ls.set('gieok.sync.url',u)}if(r.vals.a.length<10)return toast('가족 암호는 10자 이상으로 해 주세요');if(r.vals.a!==r.vals.b)return toast('두 번 넣은 암호가 달라요');
+  toast('준비 중…');const k=await syncKeys(r.vals.a);ls.set('gieok.sync',JSON.stringify({space:k.space,auth:k.auth,raw:k.raw}));ls.del('gieok.sync.seq');
+  Object.assign(SY,{on:true,key:k.aes,space:k.space,auth:k.auth});
+  const d=getDirty();for(const n of ['records','plans','files'])(await S.all(n)).forEach(v=>d[kOf(n,v.id)]=Date.now());setDirty(d);
+  render();await syncNow(true)}
+async function syncOff(){if(!await confirmDlg('동기화를 끌까요?','이 폰의 기록은 그대로 남아요. 다른 기기와 더 이상 맞추지 않아요.','끄기'))return;ls.del('gieok.sync');ls.del('gieok.sync.seq');setDirty({});SY.on=false;render()}
+addEventListener('online',()=>syncNow());setInterval(()=>{if(!document.hidden)syncNow()},60000);
 let R=[],P={},tab='home',filter='all',query='';
 const now0=new Date();let planYear=now0.getFullYear()+(now0.getMonth()>=10?1:0);
 async function load(){R=await S.all('records');P={};(await S.all('plans')).forEach(p=>P[p.id]=p.text)}
@@ -385,6 +460,9 @@ function renderSettings(){
   const pin=!!ls.get('gieok.pin');
   return `<section class="head2"><h1>보관·잠금</h1><p>잠금, 백업, 새 폰으로 옮기기</p></section>
   <section class="blk"><div class="card"><ul class="set">
+  <li><h3>동기화 (남편 폰, PC와 함께 쓰기)</h3><p>같은 가족 암호를 넣은 기기끼리 기록과 첨부파일이 자동으로 맞춰져요. 내용은 이 폰에서 암호로 잠근 뒤에 올라가서 서버에서는 아무도 읽을 수 없어요.</p>
+    <p id="syncst" style="color:var(--ink);font-weight:600">${esc(syncText())}</p>
+    <div class="row">${SY.on?'<button class="btn dark" data-act="syncnow">지금 맞추기</button><button class="btn danger" data-act="syncoff">끄기</button>':'<button class="btn dark" data-act="syncon">동기화 켜기</button>'}</div></li>
   <li><h3>잠금 번호 ${pin?'<small style="color:var(--ok);font-weight:500">· 켜짐</small>':''}</h3><p>앱을 열 때마다 숫자 4자리를 물어봐요. 1분 넘게 다른 앱을 보고 오면 다시 잠겨요.</p>
     <div class="row">${pin?'<button class="btn" data-act="pinset">번호 바꾸기</button><button class="btn danger" data-act="pinoff">잠금 끄기</button>':'<button class="btn dark" data-act="pinset">잠금 번호 정하기</button>'}</div></li>
   <li><h3>PDF로 저장하기</h3><p>늘 기억할 것, 할 일, 한 일, 해와 달에 적은 내용을 보기 좋은 문서 한 부로 만들어 PDF로 저장해요. 언제든 눌러서 보관용으로 남기세요.</p>
@@ -621,7 +699,7 @@ const acts={
   savefile:async id=>{const f=await S.get('files',id);const r=R.find(x=>x.fileIds.includes(id));download(f.blob,safeName(r?`${r.date}_${r.title}_${f.name}`:f.name));toast('다운로드 폴더에 저장했어요')},
   pinset:async()=>{if(await lockScreen('set1')){toast('잠금 번호를 정했어요');render()}},
   pinoff:async()=>{if(await confirmDlg('잠금을 끌까요?','앱을 열 때 번호를 묻지 않게 돼요.','끄기')){ls.del('gieok.pin');render();toast('잠금을 껐어요')}},
-  install:()=>installApp(),
+  install:()=>installApp(),syncon:()=>syncSetup(),syncoff:()=>syncOff(),syncnow:()=>syncNow(true),
   pdf:async()=>{const r=await dlg({title:'PDF로 저장',body:`<p>늘 기억할 것, 할 일, 해와 달에 적은 일, 한 일을 차례로 담아요.</p><label style="display:flex;gap:10px;align-items:center;min-height:44px"><input type="checkbox" id="pimg" style="width:22px;height:22px"> 첨부한 사진도 넣기</label><p class="mut">다음에 뜨는 인쇄 화면 맨 위에서 프린터를 <b>PDF로 저장</b>으로 고르고, 동그란 <b>PDF</b> 다운로드 버튼을 누르세요.</p>`,buttons:[{t:'취소',v:null},{t:'만들기',v:'ok',cls:'primary'}]});
     if(r.v!=='ok')return;const withImg=r.el.querySelector('#pimg').checked;toast('문서 만드는 중…');await makePrint(withImg);const old=document.title;document.title=`기억_${todayS()}`;
     try{window.print()}catch(e){toast('이 화면에서는 인쇄를 열 수 없어요')}setTimeout(()=>{document.title=old},1500)},
@@ -654,7 +732,7 @@ document.addEventListener('change',async e=>{if(e.target.id!=='restoreIn')return
   catch(err){dlg({title:'열지 못했어요',body:`<p>${esc(err.message)}</p>`})}});
 
 try{if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js')}catch(e){}
-(async()=>{await openDB();try{navigator.storage?.persist?.()}catch(e){}await load();
+(async()=>{await openDB();try{navigator.storage?.persist?.()}catch(e){}await load();await syncLoad();
   if(ls.get('gieok.pin'))await lockScreen('unlock');render()})();
 }
 </script>
