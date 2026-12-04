@@ -70,6 +70,26 @@ button{cursor:pointer}
 .hit{font-size:13px;color:var(--muted);margin-top:4px;line-height:1.45}.hit mark{background:light-dark(#fde2b8,#5a4317);color:inherit;border-radius:3px;padding:0 2px}
 .cnt{font-size:13.5px;color:var(--muted);margin:16px 4px 0}
 .rec .hit{grid-column:2/4}
+#print{display:none}
+@media print{
+  @page{size:A4;margin:16mm 14mm}
+  body>*:not(#print){display:none!important}
+  html,body{background:#fff!important;color:#111!important}
+  #print{display:block;font:11pt/1.55 -apple-system,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;color:#111}
+  #print h1{font-size:22pt;margin:0;color:#24414f}
+  #print .pmeta{color:#666;font-size:9.5pt;margin:2px 0 14px;padding-bottom:10px;border-bottom:2px solid #24414f}
+  #print h2{font-size:14pt;margin:20px 0 8px;color:#24414f;border-bottom:1px solid #ccc;padding-bottom:3px;break-after:avoid}
+  #print h3{font-size:11.5pt;margin:14px 0 4px;break-after:avoid}
+  #print .pr{display:grid;grid-template-columns:30mm 1fr;gap:4mm;padding:6px 0;border-bottom:1px solid #e5e5e5;break-inside:avoid}
+  #print .pd{font-weight:700;white-space:nowrap}#print .pd small{display:block;font-weight:400;color:#777;font-size:8.5pt}
+  #print .pt{font-weight:700}#print .pc2{color:#666;font-size:9pt}
+  #print .pm{white-space:pre-wrap;margin-top:2px}
+  #print .pf{color:#555;font-size:9pt;margin-top:2px}
+  #print .pimg{display:flex;flex-wrap:wrap;gap:3mm;margin-top:3mm}#print .pimg img{max-width:80mm;max-height:100mm;border:1px solid #ddd}
+  #print .box{white-space:pre-wrap;border:1px solid #e2725b;border-radius:3mm;padding:3mm 4mm;background:#fff6f1}
+  #print .pp{white-space:pre-wrap;margin:0 0 6px;padding-left:3mm;border-left:2px solid #ddd}
+  #print .none{color:#888}
+}
 .mh{font-size:13px;color:var(--muted);margin:18px 4px 8px;font-weight:600}
 .yh{font-size:22px;margin:22px 4px 0;font-weight:800}
 .rec{display:grid;grid-template-columns:46px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 14px;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line)}
@@ -182,6 +202,7 @@ textarea.in{min-height:120px;resize:vertical;line-height:1.55}
   <button data-tab="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>보관·잠금</button>
 </nav>
 <button class="fab" id="fab" aria-label="새 기록">+</button>
+<div id="print" aria-hidden="true"></div>
 <div id="lock" hidden></div>
 <div id="toast" role="status"></div>
 <script type="text/plain" id="pdfw">/**
@@ -364,6 +385,8 @@ function renderSettings(){
   <section class="blk"><div class="card"><ul class="set">
   <li><h3>잠금 번호 ${pin?'<small style="color:var(--ok);font-weight:500">· 켜짐</small>':''}</h3><p>앱을 열 때마다 숫자 4자리를 물어봐요. 1분 넘게 다른 앱을 보고 오면 다시 잠겨요.</p>
     <div class="row">${pin?'<button class="btn" data-act="pinset">번호 바꾸기</button><button class="btn danger" data-act="pinoff">잠금 끄기</button>':'<button class="btn dark" data-act="pinset">잠금 번호 정하기</button>'}</div></li>
+  <li><h3>PDF로 저장하기</h3><p>늘 기억할 것, 할 일, 한 일, 해와 달에 적은 내용을 보기 좋은 문서 한 부로 만들어 PDF로 저장해요. 언제든 눌러서 보관용으로 남기세요.</p>
+    <button class="btn dark" data-act="pdf">PDF로 저장</button></li>
   <li><h3>전체 백업 만들기</h3><p>모든 기록과 첨부파일을 비밀번호로 잠근 파일 하나로 저장해요. 새 휴대폰으로 옮길 때 이 파일을 쓰면 돼요.</p>
     <button class="btn dark" data-act="backup">백업 파일 만들기</button></li>
   <li><h3>백업에서 되살리기</h3><p>새 휴대폰에서 백업 파일을 고르고 비밀번호를 넣으면 그대로 돌아와요.</p>
@@ -553,6 +576,22 @@ function zip(entries){const parts=[],cd=[];let off=0;const d=new Date(),dt=((d.g
   const cdSize=cd.reduce((a,x)=>a+x.byteLength,0),end=new DataView(new ArrayBuffer(22));end.setUint32(0,0x06054b50,true);end.setUint16(8,entries.length,true);end.setUint16(10,entries.length,true);end.setUint32(12,cdSize,true);end.setUint32(16,off,true);
   return new Blob([...parts,...cd,end],{type:'application/zip'})}
 
+
+async function makePrint(withImg){
+  const t=todayS(),el=$('#print');const todo=R.filter(r=>r.date>=t).sort((a,b)=>a.date.localeCompare(b.date)),done=R.filter(r=>r.date<t).sort((a,b)=>b.date.localeCompare(a.date));
+  const row=async r=>{let img='';if(withImg){for(const id of r.fileIds){const f=await S.get('files',id);if(f&&(f.type||'').startsWith('image/')){const u=URL.createObjectURL(f.blob);urls.push(u);img+=`<img src="${u}">`}}}
+    return `<div class="pr"><div class="pd">${r.date.replace(/-/g,'.')}<small>${WD[parse(r.date).getDay()]}요일${r.date>=t?' · '+dday(r.date):''}</small></div><div><div class="pt">${esc(r.title)} <span class="pc2">· ${cat(r.cat).n}</span></div>${r.memo?`<div class="pm">${esc(r.memo)}</div>`:''}${(r.fileNames||[]).filter(Boolean).length?`<div class="pf">첨부: ${esc(r.fileNames.filter(Boolean).join(', '))}</div>`:''}${img?`<div class="pimg">${img}</div>`:''}</div></div>`};
+  const rows=async l=>{let h='';for(const r of l)h+=await row(r);return h};
+  const years=[...new Set(Object.keys(P).filter(k=>k!=='always'&&(P[k]||'').trim()).map(k=>k.slice(0,4)))].sort();
+  let plans='';for(const y of years){plans+=`<h3>${y}년</h3>`;if((P[y]||'').trim())plans+=`<p class="pp"><b>전체</b>\n${esc(P[y].trim())}</p>`;for(let m=1;m<=12;m++){const v=(P[`${y}-${pad(m)}`]||'').trim();if(v)plans+=`<p class="pp"><b>${m}월</b>\n${esc(v)}</p>`}}
+  let doneH='',cy='';for(const r of done){const y=r.date.slice(0,4);if(y!==cy){doneH+=`<h3>${y}년</h3>`;cy=y}doneH+=await row(r)}
+  el.innerHTML=`<h1>기억</h1><div class="pmeta">${fmtDate(t)} 저장 · 할 일 ${todo.length}건 · 한 일 ${done.length}건</div>
+  <h2>늘 기억할 것</h2>${(P.always||'').trim()?`<div class="box">${esc(P.always.trim())}</div>`:'<p class="none">적은 내용 없음</p>'}
+  <h2>할 일</h2>${todo.length?await rows(todo):'<p class="none">앞으로 잡힌 일 없음</p>'}
+  <h2>해와 달에 적어 둔 일</h2>${plans||'<p class="none">적은 내용 없음</p>'}
+  <h2>한 일</h2>${doneH||'<p class="none">지난 기록 없음</p>'}`;
+  await Promise.all([...el.querySelectorAll('img')].map(i=>i.complete?0:new Promise(r=>{i.onload=i.onerror=r})));
+}
 /* ---------- 버튼 동작 ---------- */
 const acts={
   open:id=>openDetail(id),back,
@@ -567,6 +606,9 @@ const acts={
   savefile:async id=>{const f=await S.get('files',id);const r=R.find(x=>x.fileIds.includes(id));download(f.blob,safeName(r?`${r.date}_${r.title}_${f.name}`:f.name));toast('다운로드 폴더에 저장했어요')},
   pinset:async()=>{if(await lockScreen('set1')){toast('잠금 번호를 정했어요');render()}},
   pinoff:async()=>{if(await confirmDlg('잠금을 끌까요?','앱을 열 때 번호를 묻지 않게 돼요.','끄기')){ls.del('gieok.pin');render();toast('잠금을 껐어요')}},
+  pdf:async()=>{const r=await dlg({title:'PDF로 저장',body:`<p>늘 기억할 것, 할 일, 해와 달에 적은 일, 한 일을 차례로 담아요.</p><label style="display:flex;gap:10px;align-items:center;min-height:44px"><input type="checkbox" id="pimg" style="width:22px;height:22px"> 첨부한 사진도 넣기</label><p class="mut">다음에 뜨는 인쇄 화면 맨 위에서 프린터를 <b>PDF로 저장</b>으로 고르고, 동그란 <b>PDF</b> 다운로드 버튼을 누르세요.</p>`,buttons:[{t:'취소',v:null},{t:'만들기',v:'ok',cls:'primary'}]});
+    if(r.v!=='ok')return;const withImg=r.el.querySelector('#pimg').checked;toast('문서 만드는 중…');await makePrint(withImg);const old=document.title;document.title=`기억_${todayS()}`;
+    try{window.print()}catch(e){toast('이 화면에서는 인쇄를 열 수 없어요')}setTimeout(()=>{document.title=old},1500)},
   backup:async()=>{const r=await dlg({title:'백업 파일 만들기',body:`<p>백업 파일을 잠글 비밀번호를 정해 주세요. 새 폰에서 되살릴 때 꼭 필요하니 잊지 않을 것으로 정하세요.</p><input class="in" name="a" type="password" placeholder="비밀번호 (6자 이상)" style="margin-bottom:8px"><input class="in" name="b" type="password" placeholder="한 번 더">`,buttons:[{t:'취소',v:null},{t:'만들기',v:'ok',cls:'primary'}]});
     if(r.v!=='ok')return;if(r.vals.a.length<6)return toast('비밀번호는 6자 이상으로 해 주세요');if(r.vals.a!==r.vals.b)return toast('두 비밀번호가 달라요');
     toast('백업 만드는 중…');try{const b=await makeBackup(r.vals.a);download(b,`기억백업_${todayS()}.gieok`);ls.set('gieok.lastBackup',todayS());
