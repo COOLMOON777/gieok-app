@@ -285,7 +285,7 @@ const S={
 
 
 /* ---------- 동기화 (Supabase, 가족 암호로 종단 암호화) ---------- */
-const APP_VER='2026-12-07 · 7';
+const APP_VER='2026-12-07 · 8';
 const SYNC_URL='/*SYNC_URL*/',SYNC_KEY='/*SYNC_KEY*/';
 const supaReady=()=>SYNC_URL.startsWith('https://')&&SYNC_KEY.length>20;
 const gasUrl=()=>ls.get('gieok.sync.url')||'';
@@ -475,7 +475,7 @@ function renderSettings(){
     <button class="btn dark" data-act="backup">백업 파일 만들기</button></li>
   <li><h3>백업에서 되살리기</h3><p>새 휴대폰에서 백업 파일을 고르고 비밀번호를 넣으면 그대로 돌아와요.</p>
     <label class="btn">백업 파일 고르기<input type="file" id="restoreIn" hidden></label></li>
-  <li><h3>기록 가져오기</h3><p>Claude가 만들어 준 '기억-가져오기' 파일(.json)을 고르면 지금 기록은 그대로 두고 새 기록만 더해요. 같은 날짜·같은 제목은 한 번만 들어가요.</p>
+  <li><h3>기록 가져오기</h3><p>Claude가 만들어 준 '기억-가져오기' 파일(.json)을 고르면 지금 기록은 그대로 두고 새 기록과 첨부파일만 더해요. 같은 날짜·같은 제목은 한 번만 들어가요.</p>
     <label class="btn">가져올 파일 고르기<input type="file" id="importIn" accept=".json,application/json" hidden></label></li>
   <li><h3>첨부파일을 폴더째 내보내기</h3><p>모든 첨부파일을 '기억_첨부파일' 폴더(연도별, 날짜_제목_파일명)로 묶은 zip 파일 하나로 내 파일에 저장해요.</p>
     <button class="btn" data-act="zip">첨부파일 내보내기</button></li>
@@ -733,12 +733,19 @@ $('#fab').addEventListener('click',()=>openEditor());
 document.addEventListener('input',e=>{if(e.target.id==='q'){query=e.target.value;$('#list').innerHTML=listHtml()}else if(e.target.dataset?.plan)onPlanInput(e.target)});
 document.addEventListener('change',async e=>{if(e.target.id!=='importIn')return;const file=e.target.files[0];e.target.value='';if(!file)return;
   try{const j=JSON.parse(await file.text());const list=Array.isArray(j)?j:(j.records||[]);const okCat=new Set(CATS.map(c=>c.k));
-    const have=new Set(R.map(r=>r.date+'|'+r.title.trim()));const add=[];
-    for(const x of list){if(!x||!/^\d{4}-\d{2}-\d{2}$/.test(x.date||'')||!String(x.title||'').trim())continue;const t=String(x.title).trim();if(have.has(x.date+'|'+t))continue;have.add(x.date+'|'+t);
-      add.push({id:uid(),date:x.date,title:t,cat:okCat.has(x.cat)?x.cat:'etc',memo:String(x.memo||''),fileIds:[],fileNames:[],created:Date.now()})}
-    if(!add.length)return dlg({title:'새로 넣을 기록이 없어요',body:`<p>파일의 기록 ${list.length}개가 모두 이미 있거나 날짜·제목이 비어 있어요.</p>`});
-    if(!await confirmDlg('기록을 더할까요?',`<b>${esc(file.name)}</b>에서 새 기록 ${add.length}개를 더해요. 지금 기록은 그대로 있어요.`,'더하기'))return;
-    for(const r of add){await S.put('records',r);R.push(r)}render();dlg({title:'가져왔어요',body:`<p>기록 ${add.length}개를 더했어요. 첨부파일은 각 기록을 열어 따로 붙여 주세요.</p>`})}
+    const have=new Map(R.map(r=>[r.date+'|'+r.title.trim(),r]));const add=[],fill=[];let nf=0;
+    for(const x of list){if(!x||!/^\d{4}-\d{2}-\d{2}$/.test(x.date||'')||!String(x.title||'').trim())continue;const t=String(x.title).trim(),k=x.date+'|'+t,fs=Array.isArray(x.files)?x.files.filter(f=>f&&f.name&&f.data):[];
+      const old=have.get(k);if(old){if(fs.length&&!old.fileIds.length&&!fill.some(v=>v.r===old)){fill.push({r:old,fs});nf+=fs.length}continue}
+      const r={id:uid(),date:x.date,title:t,cat:okCat.has(x.cat)?x.cat:'etc',memo:String(x.memo||''),fileIds:[],fileNames:[],created:Date.now()};have.set(k,r);add.push({r,fs});nf+=fs.length}
+    if(!add.length&&!fill.length)return dlg({title:'새로 넣을 기록이 없어요',body:`<p>파일의 기록 ${list.length}개가 모두 이미 있거나 날짜·제목이 비어 있어요.</p>`});
+    if(!await confirmDlg('기록을 더할까요?',`<b>${esc(file.name)}</b>에서 새 기록 ${add.length}개${nf?`, 첨부파일 ${nf}개`:''}를 더해요. 지금 기록은 그대로 있어요.`,'더하기'))return;
+    toast('가져오는 중…');
+    const putFiles=async(r,fs)=>{let ft=r.fileText||'';for(const f of fs){const bin=atob(f.data),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+      const type=f.type||'application/octet-stream',blob=new Blob([u],{type}),id=uid();let text='';try{text=await pdfText(blob,f.name)}catch(e){}
+      await S.put('files',{id,name:f.name,type,size:u.length,blob,added:Date.now(),text});r.fileIds.push(id);r.fileNames.push(f.name);ft+=' '+(text||'')}r.fileText=ft.trim().slice(0,30000)};
+    for(const {r,fs} of add){await putFiles(r,fs);await S.put('records',r);R.push(r)}
+    for(const {r,fs} of fill){r.fileNames=r.fileNames||[];await putFiles(r,fs);await S.put('records',r)}
+    render();dlg({title:'가져왔어요',body:`<p>${add.length?`기록 ${add.length}개`:''}${add.length&&nf?', ':''}${nf?`첨부파일 ${nf}개`:''}를 더했어요.</p>`})}
   catch(err){dlg({title:'열지 못했어요',body:`<p>기억 앱용 가져오기 파일이 맞는지 확인해 주세요.</p><p class="mut">${esc(err.message)}</p>`})}});
 document.addEventListener('change',async e=>{if(e.target.id!=='restoreIn')return;const file=e.target.files[0];e.target.value='';if(!file)return;
   const r=await dlg({title:'백업에서 되살리기',body:`<p><b>${esc(file.name)}</b></p><p>백업을 만들 때 정한 비밀번호를 넣어 주세요.</p><input class="in" name="pw" type="password">`,buttons:[{t:'취소',v:null},{t:'열기',v:'ok',cls:'primary'}]});if(r.v!=='ok')return;
