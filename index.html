@@ -285,7 +285,7 @@ const S={
 
 
 /* ---------- 동기화 (Supabase, 가족 암호로 종단 암호화) ---------- */
-const APP_VER='2026-12-08 · 9';
+const APP_VER='2026-12-08 · 10';
 const SYNC_URL='/*SYNC_URL*/',SYNC_KEY='/*SYNC_KEY*/';
 const supaReady=()=>SYNC_URL.startsWith('https://')&&SYNC_KEY.length>20;
 const gasUrl=()=>ls.get('gieok.sync.url')||'';
@@ -312,7 +312,7 @@ async function decU8(s){const u=b64u8(s);return new Uint8Array(await crypto.subt
 const encJ=o=>encU8(enc.encode(JSON.stringify(o)));const decJ=async s=>JSON.parse(new TextDecoder().decode(await decU8(s)));
 async function api(path,opt={}){const r=await fetch(SYNC_URL+'/rest/v1/'+path,{...opt,headers:{apikey:SYNC_KEY,Authorization:'Bearer '+SYNC_KEY,'x-space-key':SY.auth,'Content-Type':'application/json',...(opt.headers||{})}});
   if(!r.ok)throw new Error('서버 '+r.status+' '+(await r.text()).slice(0,120));return r.status===204||r.headers.get('content-length')==='0'?null:r.json().catch(()=>null)}
-async function gas(body){const r=await fetch(gasUrl(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({app:'gieok',auth:SY.auth,...body})});
+async function gas(body){const ac=new AbortController(),to=setTimeout(()=>ac.abort(),120000);let r;try{r=await fetch(gasUrl(),{signal:ac.signal,method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({app:'gieok',auth:SY.auth,...body})})}catch(e){throw new Error(e.name==='AbortError'?'서버 응답이 너무 늦어요':'인터넷 연결 확인')}finally{clearTimeout(to)}
   if(!r.ok)throw new Error('서버 '+r.status);const j=await r.json();if(!j.ok)throw new Error(j.error||'서버 오류');return j}
 const UPS={method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'}};
 const BK={
@@ -324,11 +324,11 @@ const BK={
 async function syncLoad(){const j=ls.get('gieok.sync');if(!j||!syncReady())return;try{const o=JSON.parse(j);const aes=await crypto.subtle.importKey('raw',b64u8(o.raw),'AES-GCM',false,['encrypt','decrypt']);Object.assign(SY,{on:true,key:aes,space:o.space,auth:o.auth})}catch(e){}}
 const CH=700000;
 async function pushOne(k){const [t,id]=[k.slice(0,1),k.slice(2)],n={r:'records',p:'plans',f:'files'}[t];const v=await S.get(n,id);
-  if(!v){await BK.putItems([{key:k,updated:Date.now(),deleted:true,data:null}]);return}
+  if(!v)return {key:k,updated:Date.now(),deleted:true,data:null};
   let body;if(n==='files'){const u=new Uint8Array(await v.blob.arrayBuffer());const parts=Math.max(1,Math.ceil(u.length/CH));
     for(let i=0;i<parts;i++){await BK.putBlob(k,i,await encU8(u.subarray(i*CH,(i+1)*CH)))}
     const {blob,...meta}=v;body={...meta,parts}}else body=v;
-  await BK.putItems([{key:k,updated:v.updated||v.added||Date.now(),deleted:false,data:await encJ(body)}])}
+  return {key:k,updated:v.updated||v.added||Date.now(),deleted:false,data:await encJ(body)}}
 const getRetry=()=>{try{return JSON.parse(ls.get('gieok.sync.retry')||'{}')}catch(e){return{}}};
 function addRetry(key,data,e){const r=getRetry();r[key]={data,err:String(e&&e.message||e).slice(0,80)};ls.set('gieok.sync.retry',JSON.stringify(r))}
 async function applyFile(key,v){const ch=await BK.blobs(key);const want=v.parts||1;if(!ch||ch.length<want)throw new Error(`첨부 조각 ${ch?ch.length:0}/${want}`);
@@ -348,21 +348,25 @@ async function pull(){let seq=+(ls.get('gieok.sync.seq')||0),changed=false;const
     if(rows.length<200)break}
   return changed}
 let pushT=null;function schedulePush(){if(!SY.on)return;clearTimeout(pushT);pushT=setTimeout(()=>syncNow(),2500)}
-async function syncNow(manual){if(!SY.on||SY.busy)return;if(!navigator.onLine){SY.err='인터넷 연결 없음';showSync();return}SY.busy=true;SY.prog='받는 중…';showSync();
+async function syncNow(manual){if(!SY.on||SY.busy)return;if(!navigator.onLine){SY.err='인터넷 연결 없음';showSync();return}SY.busy=true;SY.prog='받는 중…';showSync();let wl=null;try{wl=await navigator.wakeLock?.request('screen')}catch(e){}
   let fails=0,errs=[];
   try{let ch=false;
     try{ch=await pull()}catch(e){ch=true;fails++;errs.push('받기: '+String(e.message||e))}
     try{if(await retryFiles())ch=true}catch(e){}
     if(ch){await load();if(!stack.length&&!(document.activeElement&&document.activeElement.dataset&&document.activeElement.dataset.plan))render()}
-    const d=getDirty(),keys=Object.keys(d).sort((a,b)=>(a[0]==='f')-(b[0]==='f'));let i=0;
+    const d=getDirty(),keys=Object.keys(d).sort((a,b)=>(a[0]==='f')-(b[0]==='f'));let i=0,batch=[],size=0;
+    const flush=async()=>{if(!batch.length)return;const b=batch;batch=[];size=0;
+      try{await BK.putItems(b.map(x=>x.row));const dd=getDirty();for(const x of b)if(dd[x.k]===d[x.k])delete dd[x.k];setDirty(dd)}
+      catch(e){fails+=b.length;errs.push('보내기: '+String(e.message||e))}};
     for(const k of keys){i++;SY.prog=`보내는 중 ${i}/${keys.length}`;showSync();
-      try{await pushOne(k);const dd=getDirty();if(dd[k]===d[k]){delete dd[k];setDirty(dd)}}
+      try{const row=await pushOne(k);batch.push({k,row});size+=(row.data||'').length;if(batch.length>=25||size>1500000||k[0]==='f')await flush()}
       catch(e){fails++;errs.push('보내기: '+String(e.message||e))}}
+    await flush();
     SY.err=fails?`${fails}건 실패 · ${errs[0]}`.slice(0,160):'';
     {const t=new Date();SY.last=`${t.getMonth()+1}월 ${t.getDate()}일 ${pad(t.getHours())}:${pad(t.getMinutes())}`}ls.set('gieok.sync.last',SY.last);
     if(manual)toast(fails?'일부를 맞추지 못했어요. 상태 문구를 확인해 주세요':'맞췄어요')}
   catch(e){SY.err=String(e.message||e).slice(0,160);if(manual)toast('동기화하지 못했어요. 상태 문구를 확인해 주세요')}
-  finally{SY.busy=false;SY.prog='';showSync()}}
+  finally{SY.busy=false;SY.prog='';showSync();try{wl&&wl.release()}catch(e){}}}
 function showSync(){const e=document.getElementById('syncst');if(e)e.textContent=syncText()}
 const pendingN=()=>Object.keys(getDirty()).length;
 const syncText=()=>{if(!SY.on)return '꺼짐';if(SY.busy)return '맞추는 중 · '+(SY.prog||'');const n=pendingN();
