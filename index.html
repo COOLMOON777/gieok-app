@@ -285,7 +285,7 @@ const S={
 
 
 /* ---------- 동기화 (Supabase, 가족 암호로 종단 암호화) ---------- */
-const APP_VER='2026-12-08 · 10';
+const APP_VER='2026-12-08 · 11';
 const SYNC_URL='/*SYNC_URL*/',SYNC_KEY='/*SYNC_KEY*/';
 const supaReady=()=>SYNC_URL.startsWith('https://')&&SYNC_KEY.length>20;
 const gasUrl=()=>ls.get('gieok.sync.url')||'';
@@ -326,7 +326,7 @@ const CH=700000;
 async function pushOne(k){const [t,id]=[k.slice(0,1),k.slice(2)],n={r:'records',p:'plans',f:'files'}[t];const v=await S.get(n,id);
   if(!v)return {key:k,updated:Date.now(),deleted:true,data:null};
   let body;if(n==='files'){const u=new Uint8Array(await v.blob.arrayBuffer());const parts=Math.max(1,Math.ceil(u.length/CH));
-    for(let i=0;i<parts;i++){await BK.putBlob(k,i,await encU8(u.subarray(i*CH,(i+1)*CH)))}
+    const base=SY.prog;for(let i=0;i<parts;i++){if(parts>1){SY.prog=`${base} · 첨부 ${esc(v.name).slice(0,24)} ${i+1}/${parts}조각`;showSync()}await BK.putBlob(k,i,await encU8(u.subarray(i*CH,(i+1)*CH)))}
     const {blob,...meta}=v;body={...meta,parts}}else body=v;
   return {key:k,updated:v.updated||v.added||Date.now(),deleted:false,data:await encJ(body)}}
 const getRetry=()=>{try{return JSON.parse(ls.get('gieok.sync.retry')||'{}')}catch(e){return{}}};
