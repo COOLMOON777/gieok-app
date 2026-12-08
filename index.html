@@ -285,7 +285,7 @@ const S={
 
 
 /* ---------- 동기화 (Supabase, 가족 암호로 종단 암호화) ---------- */
-const APP_VER='2026-12-07 · 8';
+const APP_VER='2026-12-08 · 9';
 const SYNC_URL='/*SYNC_URL*/',SYNC_KEY='/*SYNC_KEY*/';
 const supaReady=()=>SYNC_URL.startsWith('https://')&&SYNC_KEY.length>20;
 const gasUrl=()=>ls.get('gieok.sync.url')||'';
@@ -329,27 +329,44 @@ async function pushOne(k){const [t,id]=[k.slice(0,1),k.slice(2)],n={r:'records',
     for(let i=0;i<parts;i++){await BK.putBlob(k,i,await encU8(u.subarray(i*CH,(i+1)*CH)))}
     const {blob,...meta}=v;body={...meta,parts}}else body=v;
   await BK.putItems([{key:k,updated:v.updated||v.added||Date.now(),deleted:false,data:await encJ(body)}])}
+const getRetry=()=>{try{return JSON.parse(ls.get('gieok.sync.retry')||'{}')}catch(e){return{}}};
+function addRetry(key,data,e){const r=getRetry();r[key]={data,err:String(e&&e.message||e).slice(0,80)};ls.set('gieok.sync.retry',JSON.stringify(r))}
+async function applyFile(key,v){const ch=await BK.blobs(key);const want=v.parts||1;if(!ch||ch.length<want)throw new Error(`첨부 조각 ${ch?ch.length:0}/${want}`);
+  const bufs=[];for(const c of ch.slice(0,want))bufs.push(await decU8(c.data));const {parts,...meta}=v;applying=true;try{await S.put('files',{...meta,blob:new Blob(bufs,{type:v.type})})}finally{applying=false}}
+async function retryFiles(){const r=getRetry();let ok=0;for(const k of Object.keys(r)){SY.prog='첨부 다시 받는 중';showSync();
+    try{if(!(await S.get('files',k.slice(2))))await applyFile(k,await decJ(r[k].data));ok++;const rr=getRetry();delete rr[k];ls.set('gieok.sync.retry',JSON.stringify(rr))}catch(e){r[k].err=String(e.message||e).slice(0,80)}}
+  return ok}
 async function pull(){let seq=+(ls.get('gieok.sync.seq')||0),changed=false;const dirty=getDirty();
   for(;;){const rows=await BK.list(seq,200);if(!rows||!rows.length)break;
-    for(const row of rows){seq=Math.max(seq,row.seq);if(dirty[row.key])continue;const t=row.key.slice(0,1),id=row.key.slice(2),n={r:'records',p:'plans',f:'files'}[t];if(!n)continue;
+    let failAt=0;for(const row of rows){if(failAt)break;SY.prog=`받는 중 ${row.seq}`;showSync();try{if(dirty[row.key])continue;const t=row.key.slice(0,1),id=row.key.slice(2),n={r:'records',p:'plans',f:'files'}[t];if(!n)continue;
       const cur=await S.get(n,id);applying=true;
       try{if(row.deleted){if(cur){await S.del(n,id);changed=true}}
         else if(!cur||(cur.updated||cur.added||0)<row.updated||n==='files'&&!cur){const v=await decJ(row.data);
-          if(n==='files'){if(cur)continue;const ch=await BK.blobs(row.key);const bufs=[];for(const c of ch)bufs.push(await decU8(c.data));const {parts,...meta}=v;await S.put('files',{...meta,blob:new Blob(bufs,{type:v.type})})}
+          if(n==='files'){if(cur)continue;try{await applyFile(row.key,v)}catch(e){addRetry(row.key,row.data,e);continue}}
           else await S.put(n,v);changed=true}}
-      finally{applying=false}}
-    ls.set('gieok.sync.seq',String(seq));if(rows.length<200)break}
+      finally{applying=false}}catch(e){failAt=row.seq;throw e}finally{if(!failAt)seq=Math.max(seq,row.seq);ls.set('gieok.sync.seq',String(seq))}}
+    if(rows.length<200)break}
   return changed}
 let pushT=null;function schedulePush(){if(!SY.on)return;clearTimeout(pushT);pushT=setTimeout(()=>syncNow(),2500)}
-async function syncNow(manual){if(!SY.on||SY.busy)return;if(!navigator.onLine){SY.err='인터넷 연결 없음';showSync();return}SY.busy=true;showSync();
-  try{const d=getDirty();for(const k of Object.keys(d)){await pushOne(k);const dd=getDirty();if(dd[k]===d[k]){delete dd[k];setDirty(dd)}}
-    const ch=await pull();SY.err='';{const d=new Date();SY.last=`${d.getMonth()+1}월 ${d.getDate()}일 ${pad(d.getHours())}:${pad(d.getMinutes())}`}ls.set('gieok.sync.last',SY.last);
+async function syncNow(manual){if(!SY.on||SY.busy)return;if(!navigator.onLine){SY.err='인터넷 연결 없음';showSync();return}SY.busy=true;SY.prog='받는 중…';showSync();
+  let fails=0,errs=[];
+  try{let ch=false;
+    try{ch=await pull()}catch(e){ch=true;fails++;errs.push('받기: '+String(e.message||e))}
+    try{if(await retryFiles())ch=true}catch(e){}
     if(ch){await load();if(!stack.length&&!(document.activeElement&&document.activeElement.dataset&&document.activeElement.dataset.plan))render()}
-    if(manual)toast('맞췄어요')}
-  catch(e){SY.err=String(e.message||e).slice(0,140);if(manual)toast('동기화하지 못했어요. 나중에 다시 시도해요')}
-  finally{SY.busy=false;showSync()}}
+    const d=getDirty(),keys=Object.keys(d).sort((a,b)=>(a[0]==='f')-(b[0]==='f'));let i=0;
+    for(const k of keys){i++;SY.prog=`보내는 중 ${i}/${keys.length}`;showSync();
+      try{await pushOne(k);const dd=getDirty();if(dd[k]===d[k]){delete dd[k];setDirty(dd)}}
+      catch(e){fails++;errs.push('보내기: '+String(e.message||e))}}
+    SY.err=fails?`${fails}건 실패 · ${errs[0]}`.slice(0,160):'';
+    {const t=new Date();SY.last=`${t.getMonth()+1}월 ${t.getDate()}일 ${pad(t.getHours())}:${pad(t.getMinutes())}`}ls.set('gieok.sync.last',SY.last);
+    if(manual)toast(fails?'일부를 맞추지 못했어요. 상태 문구를 확인해 주세요':'맞췄어요')}
+  catch(e){SY.err=String(e.message||e).slice(0,160);if(manual)toast('동기화하지 못했어요. 상태 문구를 확인해 주세요')}
+  finally{SY.busy=false;SY.prog='';showSync()}}
 function showSync(){const e=document.getElementById('syncst');if(e)e.textContent=syncText()}
-const syncText=()=>!SY.on?'꺼짐':SY.busy?'맞추는 중…':SY.err?'잠시 안 됨: '+SY.err:SY.last?'켜짐 · 마지막 '+SY.last:'켜짐';
+const pendingN=()=>Object.keys(getDirty()).length;
+const syncText=()=>{if(!SY.on)return '꺼짐';if(SY.busy)return '맞추는 중 · '+(SY.prog||'');const n=pendingN();
+  return (SY.err?'잠시 안 됨: '+SY.err:'켜짐')+(SY.last?' · 마지막 '+SY.last:'')+(n?` · 아직 못 보낸 것 ${n}개`:'')+(Object.keys(getRetry()).length?` · 못 받은 첨부 ${Object.keys(getRetry()).length}개 (${Object.values(getRetry())[0].err})`:'')};
 async function syncSetup(){
   const r=await dlg({title:'동기화 켜기',body:`<p>남편 폰, PC 등 같은 <b>가족 암호</b>를 넣은 기기끼리 기록이 맞춰져요.</p><p class="mut">가족 암호는 기록을 잠그는 열쇠예요. 서버에도 저장되지 않아 잊으면 찾을 수 없어요. 10자 이상, 남이 짐작 못하게 정해 주세요. 모든 기기에 똑같이 넣어야 해요.</p>${supaReady()?'':`<input class="in" name="u" type="url" placeholder="서버 주소 (https://script.google.com/...)" value="${esc(gasUrl())}" style="margin-bottom:8px">`}<input class="in" name="a" type="password" placeholder="가족 암호 (10자 이상)" style="margin-bottom:8px"><input class="in" name="b" type="password" placeholder="한 번 더">`,buttons:[{t:'취소',v:null},{t:'켜기',v:'ok',cls:'primary'}]});
   if(r.v!=='ok')return;if(!supaReady()){const u=(r.vals.u||'').trim();if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(u))return toast('서버 주소를 확인해 주세요');ls.set('gieok.sync.url',u)}if(r.vals.a.length<10)return toast('가족 암호는 10자 이상으로 해 주세요');if(r.vals.a!==r.vals.b)return toast('두 번 넣은 암호가 달라요');
